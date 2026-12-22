@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: ai-trading-bot
+    runtime: node
+    plan: free
+    buildCommand: echo "No build step - zero dependencies"
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      # PORT is provided automatically by Render. Do not hard-code it.
+      # Telegram bot (optional): create the bot with @BotFather, then set
+      # these in Render -> your service -> Environment. NEVER put the real
+      # token in this file or in GitHub.
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      # Optional: only these chat IDs may use commands (comma separated).
+      - key: TELEGRAM_ALLOWED_CHAT_IDS
+        sync: false
+      - key: ALERT_INTERVAL_MINUTES
+        value: "60"
+      - key: ALERT_MIN_STRENGTH
+        value: "72"
+    # Optional (paid plans): keep signal history across deploys/restarts.
+    # Uncomment and attach a persistent disk mounted at the app data folder:
+    # disk:
+    #   name: bot-data
+    #   mountPath: /opt/render/project/src/data
+    #   sizeGB: 1

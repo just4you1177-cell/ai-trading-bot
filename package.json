@@ -1,0 +1,12 @@
+{
+  "description": "Signals-only SMC scalping crypto bot website + Telegram bot (flat GitHub-upload layout, no subfolders): trend first on 4H+1H (HH/HL uptrend = BUY only, LH/LL downtrend = SELL only, sideways/conflict = WAIT), 5m/3m pullback entry into OB/FVG with BOS/CHoCH confirmation, entry/SL/TP1/TP2/strength, /signal /coin commands and auto alerts. Deploy on Render.",
+  "engines": {
+    "node": ">=18"
+  },
+  "name": "ai-trading-bot-website",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "version": "1.4.0"
+}
