@@ -25,7 +25,19 @@ services:
       - key: ALERT_INTERVAL_MINUTES
         value: "60"
       - key: ALERT_MIN_STRENGTH
-        value: "72"
+        value: "80"
+      # Broker/leverage defaults for Telegram + website first load.
+      # Website users can change these in the dashboard (saved in browser).
+      - key: EXCHANGE
+        value: binance
+      - key: LEVERAGE
+        value: "10"
+      - key: MARGIN_MODE
+        value: isolated
+      - key: SETUP_TF
+        value: "15"
+      - key: MIN_STRENGTH
+        value: "80"
     # Optional (paid plans): keep signal history across deploys/restarts.
     # Uncomment and attach a persistent disk mounted at the app data folder:
     # disk:

@@ -10,7 +10,11 @@
 <meta property="og:title" content="AI Trading Bot — SMC Scalping Signals">
 <meta property="og:description" content="Whole-market scan, best-coin pick, strict SMC BUY/SELL/WAIT scalping signal with entry, SL, TP1, TP2 and strength. Signals only.">
 <meta name="twitter:card" content="summary">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:image" content="/icon.jpg">
+<meta name="twitter:image" content="/icon.jpg">
+<link rel="icon" href="/favicon.png" type="image/png" sizes="192x192">
+<link rel="icon" href="/icon.jpg" type="image/jpeg" sizes="512x512">
+<link rel="apple-touch-icon" href="/icon.jpg">
 <link rel="manifest" href="/manifest.webmanifest">
 <style>
   :root{
@@ -40,7 +44,8 @@
   .brand{display:flex;gap:12px;align-items:center;min-width:0}
   .logo{flex:0 0 auto;width:46px;height:46px;border-radius:14px;display:grid;place-items:center;font-size:24px;
     background:linear-gradient(140deg,#123a5e,#1d2b5e 55%,#3b2a6e);
-    border:1px solid var(--border);box-shadow:0 10px 26px rgba(56,189,248,.28)}
+    border:1px solid var(--border);box-shadow:0 10px 26px rgba(56,189,248,.28);overflow:hidden}
+  .logo img{width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
   h1{font-size:20px;margin:0;letter-spacing:.2px;line-height:1.2}
   h1 .grad{background:linear-gradient(92deg,#7dd3fc,#a5b4fc 55%,#6ee7b7);
     -webkit-background-clip:text;background-clip:text;color:transparent}
@@ -204,8 +209,14 @@
     padding:13px 20px;border-radius:14px;font-weight:700;font-size:14.5px;box-shadow:0 18px 44px rgba(0,0,0,.55);
     opacity:0;transition:transform .3s ease,opacity .3s ease;max-width:92vw;text-align:center;pointer-events:none}
   #toast.show{transform:translate(-50%,0);opacity:1}
+  .settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
+  .set-lab{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px;font-weight:800}
+  .plan{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-top:14px}
+  .plan-step{background:linear-gradient(160deg,rgba(30,45,74,.8),rgba(13,20,36,.92));border:1px solid var(--border-soft);border-radius:15px;padding:12px 13px}
+  .plan-step .k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.07em}
+  .plan-step .v{font-weight:750;margin-top:3px;overflow-wrap:anywhere}
   @media (max-width:560px){
-    canvas{height:262px} h1{font-size:18px} .logo{width:42px;height:42px}
+    canvas{height:262px} h1{font-size:18px} .logo{width:44px;height:44px}
     .ticket-grid{grid-template-columns:1fr}
     .ring{width:118px;height:118px}
     .card{padding:15px 13px}
@@ -217,10 +228,10 @@
 <header class="top">
   <div class="top-row">
     <div class="brand">
-      <div class="logo">📈</div>
+      <div class="logo"><img src="/icon.jpg" alt="JBK Signal Bot" width="46" height="46"></div>
       <div>
         <h1><span class="grad">AI Trading Bot</span>
-          <span class="sub">⚡ SMC Scalping · Trend 4H+1H → 3m/5m entry · signals only</span>
+          <span class="sub">JBK Signal Bot v1.5.0 · ⚡ Trend 4H+1H → Setup 15m/30m → Entry 3m/5m · signals only</span>
         </h1>
         <div class="live"><span class="dot" id="liveDot"></span><span id="liveText">Live market data · loading…</span></div>
       </div>
@@ -246,6 +257,37 @@
     <h2>🌍 Market scan ho raha hai… <span class="hint">pehli dafa kuch seconds lag sakte hain</span></h2>
     <div class="skel-grid"><div class="skel"></div><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
     <div class="skel big"></div>
+  </section>
+
+  <section class="card" id="settingsCard">
+    <h2>🏦 Broker aur leverage <span class="hint">signal isi broker ke chart par banega</span></h2>
+    <div class="settings-grid">
+      <div><div class="set-lab">Broker select karo</div>
+        <div class="chip-row" id="brokerChips">
+          <span class="chip" data-ex="binance" onclick="setBroker('binance')">🟡 Binance</span>
+          <span class="chip" data-ex="mexc" onclick="setBroker('mexc')">🟢 MEXC</span>
+        </div>
+        <p class="small muted" style="margin:8px 0 0">Candles broker ke Spot USDT market se aati hain (Futures API server se blocked hai). Asal liquidation aur max leverage broker app mein confirm karo.</p>
+      </div>
+      <div><div class="set-lab">Leverage</div>
+        <div class="chip-row" id="levChips"></div>
+        <label style="margin-top:9px">Apna leverage (x)<input id="levCustom" type="number" min="1" max="125" step="1" onchange="setLeverage(this.value)"></label>
+      </div>
+      <div><div class="set-lab">Margin mode</div>
+        <div class="chip-row" id="marginChips">
+          <span class="chip" data-mm="isolated" onclick="setMargin('isolated')">Isolated</span>
+          <span class="chip" data-mm="cross" onclick="setMargin('cross')">Cross</span>
+        </div>
+        <label style="margin-top:9px">Setup chart (SMC)
+          <select id="setupTfSel" onchange="setSetupTf(this.value)"><option value="15">15 minute</option><option value="30">30 minute</option></select></label>
+      </div>
+      <div><div class="set-lab">Entry aur strength</div>
+        <label>Entry chart
+          <select id="entryTfSel" onchange="setEntryTf(this.value)"><option value="auto">Auto 5m/3m</option><option value="5m">5 minute</option><option value="3m">3 minute</option></select></label>
+        <label style="margin-top:9px">Kam az kam strength: <b id="minStrengthVal">80</b>/100
+          <input id="minStrength" type="range" min="60" max="95" step="1" value="80" onchange="setMinStrength(this.value)"></label>
+      </div>
+    </div>
   </section>
 
   <section id="marketCard" class="card hidden">
@@ -288,6 +330,7 @@
       </div>
       <div class="levels" id="ticketLevels"></div>
     </div>
+    <div class="plan" id="ticketPlan"></div>
     <div id="waitReasons"></div>
     <div class="actions">
       <button class="small" onclick="copySignal()">📋 Copy signal</button>
@@ -373,7 +416,7 @@
 
   <footer>
     🎓 Educational only — not financial advice. Signals can be wrong; never risk money you cannot afford to lose.<br>
-    Signals-only bot: it cannot place trades and never asks for API keys. · Trend ke khilaf signal kabhi nahi.
+    Signals-only bot v1.5.0: it cannot place trades and never asks for API keys. · Trend ke khilaf signal kabhi nahi. · SL liquidation se pehle mehfooz na ho to WAIT.
   </footer>
 </div>
 <div id="toast"></div>
@@ -388,6 +431,25 @@ const store={
 let watchlist=store.get('watchlist',[]);
 let autoRefresh=!!store.get('autoRefresh',false);
 let soundOn=!!store.get('soundOn',false);
+let botSettings=Object.assign({exchange:'binance',leverage:10,marginMode:'isolated',setupTf:15,entryTfPref:'auto',minStrength:80},store.get('botSettings',{}));
+function settingsQuery(){ return '?'+new URLSearchParams(botSettings).toString(); }
+function paintSettings(){
+  Array.prototype.forEach.call(document.querySelectorAll('#brokerChips .chip'),function(c){ c.classList.toggle('active',c.getAttribute('data-ex')===botSettings.exchange); });
+  Array.prototype.forEach.call(document.querySelectorAll('#marginChips .chip'),function(c){ c.classList.toggle('active',c.getAttribute('data-mm')===botSettings.marginMode); });
+  $('levChips').innerHTML=[2,3,5,10,20].map(function(v){ return '<span class="chip'+(botSettings.leverage===v?' active':'')+'" onclick="setLeverage('+v+')">'+v+'x</span>'; }).join('');
+  $('levCustom').value=botSettings.leverage;
+  $('setupTfSel').value=String(botSettings.setupTf);
+  $('entryTfSel').value=botSettings.entryTfPref;
+  $('minStrength').value=botSettings.minStrength;
+  $('minStrengthVal').textContent=botSettings.minStrength;
+}
+function saveSettings(msg){ store.set('botSettings',botSettings); paintSettings(); toast(msg); runAnalysis(); }
+function setBroker(ex){ botSettings.exchange=ex; saveSettings('🏦 Broker: '+(ex==='mexc'?'MEXC':'Binance')+' — fresh scan…'); }
+function setLeverage(v){ v=Math.min(125,Math.max(1,Math.round(Number(v)||10))); botSettings.leverage=v; saveSettings('⚡ Leverage '+v+'x — liquidation dobara check…'); }
+function setMargin(mm){ botSettings.marginMode=mm; saveSettings('Margin mode: '+mm); }
+function setSetupTf(v){ botSettings.setupTf=Number(v)===30?30:15; saveSettings('Setup chart: '+botSettings.setupTf+'m SMC'); }
+function setEntryTf(v){ botSettings.entryTfPref=v; saveSettings('Entry chart: '+v); }
+function setMinStrength(v){ botSettings.minStrength=Math.min(95,Math.max(60,Math.round(Number(v)||80))); $('minStrengthVal').textContent=botSettings.minStrength; saveSettings('Strength kam az kam '+botSettings.minStrength); }
 
 function fmtPrice(p){
   if(p===null||p===undefined||!isFinite(p)) return '—';
@@ -421,7 +483,7 @@ async function loadDashboard(){
   hideError();
   if(!snapshotData) $('loading').classList.remove('hidden');
   try{
-    const d=await api('/api/dashboard');
+    const d=await api('/api/dashboard'+settingsQuery());
     render(d.snapshot,d.history);
     if(d.warning) showError(d.warning);
   }catch(e){ showError(e.message); }
@@ -431,7 +493,7 @@ async function runAnalysis(){
   const btn=$('runBtn'); btn.disabled=true; btn.textContent='⏳ Market scan ho raha hai…';
   hideError();
   try{
-    const d=await api('/api/analyze',{method:'POST'});
+    const d=await api('/api/analyze',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({settings:botSettings})});
     render(d.snapshot,d.history);
     toast('✅ Fresh analysis tayyar hai');
   }catch(e){ showError(e.message); }
@@ -440,7 +502,7 @@ async function runAnalysis(){
 async function analyzeSymbol(symbol){
   hideError(); toast('🔎 '+symbol+' ka SMC analysis…');
   try{
-    const d=await api('/api/analyze-coin?symbol='+encodeURIComponent(symbol));
+    const d=await api('/api/analyze-coin?symbol='+encodeURIComponent(symbol)+'&'+new URLSearchParams(botSettings).toString());
     showTicket(d.result);
     window.scrollTo({top:0,behavior:'smooth'});
   }catch(e){ showError(e.message); }
@@ -584,28 +646,37 @@ function showTicket(sig){
   badge.textContent=sig.status==='SIGNAL'?(sig.direction==='BUY'?'🟢 BUY':'🔴 SELL'):'⏳ WAIT · bias '+sig.direction;
   badge.className='badge '+(sig.status==='SIGNAL'?(sig.direction==='BUY'?'buy':'sell'):'wait');
   $('ticketBadges').innerHTML=trendBadge(sig)+
+    '<span class="tbadge">🏦 '+esc(sig.brokerLabel||botSettings.exchange)+' Futures · '+esc(sig.pair||sig.symbol)+' · '+esc(sig.leverage||botSettings.leverage)+'x '+esc(sig.marginMode||'')+'</span>'+
     '<span class="tbadge">⚡ Scalping · Entry TF: '+esc(sig.entryTf||'5m/3m')+'</span>'+
-    '<span class="tbadge">4H '+esc(sig.trend4h)+' · 1H '+esc(sig.trend1h)+' · 15m '+esc(sig.trend15m)+'</span>'+
+    '<span class="tbadge">4H '+esc(sig.trend4h)+' · 1H '+esc(sig.trend1h)+' · '+esc(sig.setupTf||15)+'m '+esc(sig.setupTrend||sig.trend15m)+'</span>'+
     '<span class="tbadge">'+(sig.positionPct<=50?'💎 Discount zone':'🔺 Premium zone')+' · '+sig.positionPct.toFixed(0)+'% of range</span>';
   $('ticketSub').textContent='Price $'+fmtPrice(sig.price)+' · 24h '+fmtPct(sig.change24h)+
     ' · Trend ke khilaf signal kabhi nahi — uptrend mein BUY, downtrend mein SELL, warna WAIT.';
   $('ticketLevels').innerHTML=
     level('🎯 Entry',sig.entry,'','Zone: $'+fmtPrice(sig.entryZone.low)+' – $'+fmtPrice(sig.entryZone.high),true)+
-    level('🛑 Stop loss (SL)',sig.sl,'neg','Tight scalp SL')+
+    level('🛑 Stop loss (SL)',sig.sl,'neg',sig.slDistPct?(sig.slDistPct*100).toFixed(2)+'% door · ATR buffer':'ATR buffer wala SL')+
     level('✅ Take profit 1',sig.tp1,'pos','Qareebi liquidity')+
     level('🏆 Take profit 2',sig.tp2,'pos','Agli liquidity')+
     '<div class="level"><div class="k">⚖️ Risk : Reward</div><div class="v">1:'+sig.rr.toFixed(2)+'</div>'+
-      '<div class="s">Kam az kam 1:1.5 chahiye</div></div>'+
+      '<div class="s">Kam az kam 1:1.5 · SL tang karke ratio nahi banta</div></div>'+
+    (isFinite(sig.liquidation)?level('💥 Est. liquidation',sig.liquidation,'neg',(sig.liqDistPct?(sig.liqDistPct*100).toFixed(2)+'% door · ':'')+'max mehfooz '+(sig.maxSafeLeverage||'—')+'x'):'')+
+    '<div class="level"><div class="k">⏰ Signal valid</div><div class="v" style="font-size:14px">'+
+      esc(sig.validUntil?new Date(sig.validUntil).toLocaleTimeString():'—')+'</div><div class="s">Price zone se bahar ho to trade mat lo</div></div>'+
     '<div class="level"><div class="k">💲 Live price</div><div class="v'+(('$'+fmtPrice(sig.price)).length>13?' long':'')+'">$'+
       fmtPrice(sig.price)+'</div><div class="s">24h '+fmtPct(sig.change24h)+'</div></div>';
   $('strengthVal').textContent=sig.strength;
   $('strengthRing').style.setProperty('--p',sig.strength);
   $('strengthRing').style.background='conic-gradient('+
-    (sig.strength>=72?'var(--green)':sig.strength>=55?'var(--amber)':'var(--red)')+
+    (sig.strength>=botSettings.minStrength?'var(--green)':sig.strength>=65?'var(--amber)':'var(--red)')+
     ' '+sig.strength+'%, rgba(38,51,77,.9) 0)';
   $('strengthBar').style.width=sig.strength+'%';
-  $('strengthNote').textContent=sig.strength>=72?'72+ · pakka signal zone':
-    sig.strength>=55?'55–71 · setup ban raha hai, intezar':'55 se kam · kamzor setup';
+  $('strengthNote').textContent=sig.strength>=botSettings.minStrength?botSettings.minStrength+'+ · pakka signal zone':
+    sig.strength>=65?'Setup ban raha hai, intezar':'Kamzor setup';
+  $('ticketPlan').innerHTML=sig.plan?
+    '<div class="plan-step"><div class="k">1️⃣ Trend · 4H+1H</div><div class="v">'+esc(sig.plan.step1Trend)+'</div></div>'+
+    '<div class="plan-step"><div class="k">2️⃣ Setup · '+(sig.setupTf||15)+'m SMC</div><div class="v">'+esc(sig.plan.step2Setup)+'</div></div>'+
+    '<div class="plan-step"><div class="k">3️⃣ Entry · 3m/5m</div><div class="v">'+esc(sig.plan.step3Entry)+'</div></div>'+
+    '<div class="plan-step"><div class="k">🏦 Broker check</div><div class="v">'+esc(sig.dataNote||'')+'</div></div>' : '';
   $('waitReasons').innerHTML=sig.status==='WAIT'
     ? '<div class="wait-box"><strong>⏳ Why WAIT (signal kyun nahi):</strong> '+esc((sig.failedReasons||[]).join(' · '))+'</div>' : '';
   $('reasons').innerHTML=(sig.reasons||[]).map(function(r){return '<li>'+esc(r)+'</li>';}).join('');
@@ -621,12 +692,15 @@ function showTicket(sig){
 function signalText(){
   if(!current) return '';
   const s=current;
-  return '📈 AI Trading Bot — SMC Scalping Signal\n'+
+  return '📈 JBK Signal Bot v1.5.0 — SMC Scalping Signal\n'+
     (s.status==='SIGNAL'?(s.direction==='BUY'?'🟢 BUY ':'🔴 SELL '):'⏳ WAIT (bias '+s.direction+') ')+
     s.symbol+' ('+(s.name||'')+')\n'+
+    '🏦 Broker: '+(s.brokerLabel||'')+' Futures · Pair: '+(s.pair||s.symbol)+' · Leverage: '+(s.leverage||'')+'x '+(s.marginMode||'')+'\n'+
     'Trend: '+(s.trend||('4H '+s.trend4h+' / 1H '+s.trend1h))+' · Entry TF: '+(s.entryTf||'5m/3m')+'\n'+
     '🎯 Entry: $'+fmtPrice(s.entry)+'  (zone $'+fmtPrice(s.entryZone.low)+' – $'+fmtPrice(s.entryZone.high)+')\n'+
     '🛑 SL: $'+fmtPrice(s.sl)+'\n✅ TP1: $'+fmtPrice(s.tp1)+'\n🏆 TP2: $'+fmtPrice(s.tp2)+'\n'+
+    '💥 Est. liquidation: $'+fmtPrice(s.liquidation)+' · Max mehfooz leverage: '+(s.maxSafeLeverage||'—')+'x\n'+
+    '⏰ Valid: '+(s.validUntil?new Date(s.validUntil).toLocaleString():'—')+' tak\n'+
     '⚖️ R:R 1:'+s.rr.toFixed(2)+' · 💪 Strength '+s.strength+'/100\n'+
     (s.status==='WAIT'?'⏳ WAIT: '+(s.failedReasons||[]).join(' · ')+'\n':'')+
     '🎓 Educational only, not financial advice.';
@@ -731,7 +805,7 @@ function renderHistory(){
       return '<tr><td>'+esc(new Date(s.at).toLocaleDateString())+'</td><td><strong>'+esc(s.symbol)+'</strong></td>'+
         '<td><span class="pill '+(s.direction==='BUY'?'buy':'sell')+'">'+esc(s.direction)+'</span></td>'+
         '<td>$'+fmtPrice(s.entry)+'</td><td>$'+fmtPrice(s.sl)+'</td><td>$'+fmtPrice(s.tp1)+'</td><td>$'+fmtPrice(s.tp2)+'</td>'+
-        '<td>'+s.strength+'/100</td><td class="'+cls+'"><strong>'+esc(s.outcome||'OPEN')+'</strong></td></tr>';
+         '<td>'+s.strength+'/100'+(s.exchange?'<br><span class="muted small">'+esc(s.exchange)+' '+(s.leverage||'')+'x</span>':'')+'</td><td class="'+cls+'"><strong>'+esc(s.outcome||'OPEN')+'</strong></td></tr>';
     }).join('');
 }
 
@@ -748,6 +822,9 @@ function calc(){
   $('calcOut').innerHTML='💸 Risk amount: <strong>$'+riskAmt.toFixed(2)+'</strong> · Quantity: <strong>'+
     qty.toLocaleString('en-US',{maximumFractionDigits:6})+' '+esc(current.symbol)+'</strong> (≈ $'+
     (qty*current.entry).toLocaleString('en-US',{maximumFractionDigits:2})+')<br>'+
+    '<br><span class="muted">Leverage '+(current.leverage||botSettings.leverage)+'x par margin takreeban </span><strong>$'+
+    ((qty*current.entry)/(current.leverage||botSettings.leverage)).toLocaleString('en-US',{maximumFractionDigits:2})+
+    '</strong><span class="muted"> · est. liquidation $'+fmtPrice(current.liquidation)+' (broker app mein confirm karo)</span><br>'+
     '<span class="muted">Agar TP1 hit ho to takreeban </span><strong class="pos">+$'+tp1Gain.toFixed(2)+
     '</strong><span class="muted"> · SL hit ho to </span><strong class="neg">−$'+riskAmt.toFixed(2)+'</strong>';
 }
@@ -820,6 +897,7 @@ paintToggle('autoToggle',autoRefresh);
 paintToggle('soundToggle',soundOn);
 paintToggle('watchToggle',false);
 renderWatchChips();
+paintSettings();
 startAutoTimer();
 loadDashboard();
 </script>

@@ -50,9 +50,14 @@ function formatSignal(pick, fmtPrice, opts = {}) {
   const trendLabel = pick.trend ||
     ('4H ' + (pick.trend4h || '—') + ', 1H ' + (pick.trend1h || '—'));
   const entryTf = pick.entryTf || '5m/3m';
+  const brokerLine = pick.brokerLabel
+    ? '🏦 Broker: <b>' + esc(pick.brokerLabel) + ' Futures</b> · Pair: <b>' + esc(pick.pair || pick.symbol) + '</b> · Leverage: <b>' + esc(pick.leverage || '—') + 'x</b> ' + esc(pick.marginMode || '')
+    : null;
   const lines = [
     title,
     '⚡ <b>Scalping (3m/5m entry)</b>',
+    ...(brokerLine ? [brokerLine] : []),
+    ...(pick.plan ? ['1️⃣ Trend: ' + esc(pick.plan.step1Trend), '2️⃣ Setup: ' + esc(pick.plan.step2Setup), '3️⃣ Entry: ' + esc(pick.plan.step3Entry)] : []),
     'Trend: <b>' + esc(trendLabel) + '</b>',
     'Entry TF: <b>' + esc(entryTf) + '</b>',
     'Strength: <b>' + esc(pick.strength) + '/100</b> · R:R <b>1:' + Number(pick.rr || 0).toFixed(2) + '</b>',
@@ -65,9 +70,14 @@ function formatSignal(pick, fmtPrice, opts = {}) {
     lines.push('Entry zone: $' + fmtPrice(pick.entryZone.low) + ' – $' + fmtPrice(pick.entryZone.high));
   }
   lines.push(
-    '🛑 SL: <b>$' + fmtPrice(pick.sl) + '</b>',
+    '🛑 SL: <b>$' + fmtPrice(pick.sl) + '</b>' + (isFinite(pick.slDistPct) ? ' (' + (pick.slDistPct * 100).toFixed(2) + '% door)' : ''),
     '✅ TP1: <b>$' + fmtPrice(pick.tp1) + '</b>',
-    '✅ TP2: <b>$' + fmtPrice(pick.tp2) + '</b>'
+    '✅ TP2: <b>$' + fmtPrice(pick.tp2) + '</b>',
+    ...(isFinite(pick.liquidation) ? ['💥 Est. liquidation: <b>$' + fmtPrice(pick.liquidation) + '</b>' +
+      (isFinite(pick.liqDistPct) ? ' (' + (pick.liqDistPct * 100).toFixed(2) + '% door)' : '') +
+      ' · Max mehfooz leverage: <b>' + esc(pick.maxSafeLeverage || '—') + 'x</b>'] : []),
+    ...(pick.dataNote ? ['<i>' + esc(pick.dataNote) + '</i>'] : []),
+    ...(pick.validUntil ? ['⏰ Signal valid: ' + esc(fmtTime(pick.validUntil)) + ' tak — price entry zone se bahar ho to trade mat lo'] : [])
   );
   if (Array.isArray(pick.reasons) && pick.reasons.length) {
     lines.push('', '<b>SMC confluence:</b>');
@@ -119,6 +129,7 @@ function formatHistory(history, fmtPrice) {
   const lines = ['📜 <b>Recent strict signals</b>'];
   for (const s of history.slice(0, 10)) {
     lines.push('• <b>' + esc(s.symbol) + ' ' + esc(s.direction) + '</b> ' + esc(s.strength) + '/100' +
+      (s.exchange ? ' · ' + esc(s.exchange) + ' ' + esc(s.leverage || '') + 'x' : '') +
       ' · Entry $' + fmtPrice(s.entry) + ' · SL $' + fmtPrice(s.sl) +
       ' · TP1 $' + fmtPrice(s.tp1) + ' · TP2 $' + fmtPrice(s.tp2) +
       ' · <b>' + esc(s.outcome || 'OPEN') + '</b> · ' + fmtTime(s.at));
@@ -140,7 +151,8 @@ const HELP_TEXT = [
   '⚡ Scalping mode: trend first on 4H+1H — uptrend (HH/HL) mein sirf BUY,',
   'downtrend (LH/LL) mein sirf SELL, sideways/conflict par WAIT (counter-trend kabhi nahi).',
   'Entry 5m/3m par: pullback into order block/FVG + BOS/CHoCH/displacement confirmation,',
-  'warna "entry ka intezar". BUY/SELL sirf strength 72+/100 aur tamam strict rules pass honay par.',
+  'warna "entry ka intezar". BUY/SELL sirf strength 80+/100, broker par listed, liquidation se mehfooz SL aur tamam strict rules pass honay par.',
+  'Broker/leverage hosting env se: EXCHANGE=binance|mexc, LEVERAGE=10, MARGIN_MODE=isolated|cross.',
   '',
   '<i>Signals only. Educational, not financial advice.</i>',
 ].join('\n');
@@ -183,7 +195,7 @@ function createTelegramBot(deps, env = process.env) {
     String(env.TELEGRAM_ALLOWED_CHAT_IDS || '').split(',').map((s) => s.trim()).filter(Boolean)
   );
   const alertIntervalMin = Math.max(5, Number(env.ALERT_INTERVAL_MINUTES || 60) || 60);
-  const alertMinStrength = Math.min(100, Math.max(0, Number(env.ALERT_MIN_STRENGTH || 72) || 72));
+  const alertMinStrength = Math.min(100, Math.max(0, Number(env.ALERT_MIN_STRENGTH || 80) || 80));
   const apiBase = String(env.TELEGRAM_API_BASE || DEFAULT_API_BASE).replace(/\/+$/, '');
   const enabled = Boolean(token);
   const alertsEnabled = enabled && Boolean(alertChatId);
@@ -291,6 +303,7 @@ function createTelegramBot(deps, env = process.env) {
             ? ' (every ' + alertIntervalMin + ' min, strength ≥ ' + alertMinStrength + '/100)'
             : ' (set TELEGRAM_CHAT_ID on the hosting to turn on)'),
         'Last alert check: ' + fmtTime(lastAlertCheckAt),
+        ...(deps.getSettings ? ['Broker: <b>' + esc(deps.getSettings().brokerLabel) + '</b> · Leverage: <b>' + esc(deps.getSettings().leverage) + 'x</b> ' + esc(deps.getSettings().marginMode) + ' · Strength ≥ ' + esc(deps.getSettings().minStrength)] : []),
         '',
         '<i>Signals only. Educational, not financial advice.</i>',
       ].join('\n'));
