@@ -1,5 +1,5 @@
 {
-  "description": "JBK Signal Bot v1.5.0 website + Telegram: broker selection Binance/MEXC, leverage + liquidation-aware entry plan, trend 4H+1H, SMC setup 15m/30m, entry 3m/5m, strength 80 default, signals only. Deploy on Render.",
+  "description": "JBK Signal Bot v1.6.0 website + Telegram: Binance/MEXC, Spot/Futures selection (default Futures, real futures candles/funding/OI), leverage + liquidation-aware plan, trend 4H+1H, SMC setup 15m/30m, entry 3m/5m, strength 80, signals only. Deploy on Render.",
   "engines": {
     "node": ">=18"
   },
@@ -8,5 +8,5 @@
   "scripts": {
     "start": "node server.js"
   },
-  "version": "1.5.0"
+  "version": "1.6.0"
 }

@@ -26,10 +26,12 @@ services:
         value: "60"
       - key: ALERT_MIN_STRENGTH
         value: "80"
-      # Broker/leverage defaults for Telegram + website first load.
+      # Broker/market/leverage defaults for Telegram + website first load.
       # Website users can change these in the dashboard (saved in browser).
       - key: EXCHANGE
         value: binance
+      - key: MARKET_TYPE
+        value: futures
       - key: LEVERAGE
         value: "10"
       - key: MARGIN_MODE

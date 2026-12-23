@@ -4,16 +4,20 @@
  * (no dependencies, Node 18+). One process, one deployment.
  * Signals only. No auto-trading, no order placement, no exchange API keys.
  * Telegram token (optional) comes only from TELEGRAM_BOT_TOKEN env var.
- * v1.5.0: broker selection (Binance/MEXC Spot USDT candles, honestly
- * labelled — Futures APIs are geo-blocked from many servers), leverage +
- * liquidation-aware entry plan, strength 80 default, SL-hit reduction rules.
+ * v1.6.0: broker (Binance/MEXC) + market type (Spot/Futures, default
+ * Futures) selection with REAL Futures candles/funding/open interest
+ * (Binance www.binance.com/fapi, MEXC contract.mexc.co — fapi.binance.com
+ * and contract.mexc.com are geo-blocked, never used), leverage +
+ * liquidation-aware entry plan, strength 80 default, SL-hit reduction.
+ * No silent Spot<->Futures fallback: unavailable data = honest error/WAIT.
  * Scalping mode: trend first on 4H+1H (HH/HL = uptrend, only BUY;
  * LH/LL = downtrend, only SELL; sideways/conflict = WAIT, never
  * counter-trend), entry on 5m (primary) / 3m (confirmation) after a
  * pullback into an order block / FVG zone. Kraken has no 3m interval,
  * so real 1m candles are aggregated into 3m; Binance fallback has 3m.
  * Market discovery: CoinGecko top-100; signal candles/prices: selected
- * broker (Binance data-api.binance.vision / MEXC api.mexc.com Spot USDT).
+ * broker+market (Spot: data-api.binance.vision / api.mexc.com;
+ * Futures: www.binance.com/fapi / contract.mexc.co).
  * No silent broker fallback for a signal.
  * Prices are never fabricated: failures return a clean error.
  * Flat layout: index.html may sit in the repo root (GitHub phone upload)
@@ -34,13 +38,22 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_FILE = path.join(ROOT, 'data', 'db.json');
 const STALE_MS = 30 * 60 * 1000;          // auto-refresh on open if older
 const DAILY_MS = 24 * 60 * 60 * 1000;     // scheduled daily re-analysis
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const BROKERS = {
-  binance: { id: 'binance', label: 'Binance', api: 'https://data-api.binance.vision/api/v3', pair: (sym) => sym + 'USDT', futuresPair: (sym) => sym + 'USDT' },
-  mexc: { id: 'mexc', label: 'MEXC', api: 'https://api.mexc.com/api/v3', pair: (sym) => sym + 'USDT', futuresPair: (sym) => sym + '_USDT' },
+  binance: { id: 'binance', label: 'Binance', api: 'https://data-api.binance.vision/api/v3',
+    futuresApi: 'https://www.binance.com/fapi/v1', futuresDataApi: 'https://www.binance.com/futures/data',
+    pair: (sym) => sym + 'USDT', futuresPair: (sym) => sym + 'USDT' },
+  mexc: { id: 'mexc', label: 'MEXC', api: 'https://api.mexc.com/api/v3',
+    futuresApi: 'https://contract.mexc.co/api/v1/contract',
+    pair: (sym) => sym + 'USDT', futuresPair: (sym) => sym + '_USDT' },
 };
+function pairFor(exchange, symbol, marketType) {
+  const b = BROKERS[exchange] || BROKERS.binance;
+  return marketType === 'spot' ? b.pair(symbol) : b.futuresPair(symbol);
+}
 function normalizeSettings(input = {}) {
   const exchange = String(input.exchange || process.env.EXCHANGE || 'binance').toLowerCase() === 'mexc' ? 'mexc' : 'binance';
+  const marketType = String(input.marketType || process.env.MARKET_TYPE || 'futures').toLowerCase() === 'spot' ? 'spot' : 'futures';
   let leverage = Number(input.leverage ?? process.env.LEVERAGE ?? 10);
   if (!isFinite(leverage)) leverage = 10;
   leverage = Math.min(125, Math.max(1, Math.round(leverage)));
@@ -50,9 +63,9 @@ function normalizeSettings(input = {}) {
   let minStrength = Number(input.minStrength ?? process.env.MIN_STRENGTH ?? 80);
   if (!isFinite(minStrength)) minStrength = 80;
   minStrength = Math.min(95, Math.max(50, Math.round(minStrength)));
-  return { exchange, brokerLabel: BROKERS[exchange].label, leverage, marginMode, setupTf, entryTfPref, minStrength };
+  return { exchange, brokerLabel: BROKERS[exchange].label, marketType, marketLabel: marketType === 'spot' ? 'Spot' : 'Futures', leverage, marginMode, setupTf, entryTfPref, minStrength };
 }
-function settingsKey(st) { return [st.exchange, st.leverage, st.marginMode, st.setupTf, st.entryTfPref, st.minStrength].join('|'); }
+function settingsKey(st) { return [st.exchange, st.marketType, st.leverage, st.marginMode, st.setupTf, st.entryTfPref, st.minStrength].join('|'); }
 function liquidationPlan(direction, entry, sl, leverage, marginMode) {
   // Conservative estimate only. Maintenance margin + fees buffer assumed
   // 0.6%; the broker app's own liquidation price is final. Cross margin
@@ -187,33 +200,68 @@ async function fetchMarketCoinGecko() {
   };
 }
 
-async function fetchBrokerSymbols(exchange) {
-  const cached = brokerCache[exchange];
+async function fetchBrokerSymbols(exchange, marketType = 'futures') {
+  const key = exchange + '|' + marketType;
+  const cached = brokerCache[key];
   if (cached && Date.now() - cached.at < 30 * 60 * 1000) return cached.symbols;
   const broker = BROKERS[exchange];
-  const info = await fetchJson(broker.api + '/exchangeInfo');
   const symbols = new Set();
-  for (const x of (info && info.symbols) || []) {
-    const trading = exchange === 'binance' ? x.status === 'TRADING' : (x.status === '1' || x.status === 1 || x.status === 'TRADING');
-    if (trading && x.quoteAsset === 'USDT' && x.baseAsset) symbols.add(String(x.baseAsset).toUpperCase());
+  const maxLev = new Map();
+  if (marketType === 'futures' && exchange === 'binance') {
+    const info = await fetchJson(broker.futuresApi + '/exchangeInfo');
+    for (const x of (info && info.symbols) || []) {
+      if (x.status === 'TRADING' && x.quoteAsset === 'USDT' && x.contractType === 'PERPETUAL' && x.baseAsset) {
+        symbols.add(String(x.baseAsset).toUpperCase());
+      }
+    }
+  } else if (marketType === 'futures' && exchange === 'mexc') {
+    const j = await fetchJson(broker.futuresApi + '/detail');
+    for (const x of (j && j.data) || []) {
+      if (x.quoteCoin === 'USDT' && x.baseCoin && !x.isHidden) {
+        const base = String(x.baseCoin).toUpperCase();
+        symbols.add(base);
+        if (isFinite(x.maxLeverage)) maxLev.set(base, Number(x.maxLeverage));
+      }
+    }
+  } else {
+    const info = await fetchJson(broker.api + '/exchangeInfo');
+    for (const x of (info && info.symbols) || []) {
+      const trading = exchange === 'binance' ? x.status === 'TRADING' : (x.status === '1' || x.status === 1 || x.status === 'TRADING');
+      if (trading && x.quoteAsset === 'USDT' && x.baseAsset) symbols.add(String(x.baseAsset).toUpperCase());
+    }
   }
-  if (!symbols.size) throw new Error(broker.label + ' symbol list khali aayi');
-  brokerCache[exchange] = { at: Date.now(), symbols };
+  if (!symbols.size) throw new Error(broker.label + ' ' + marketType + ' symbol list khali aayi');
+  brokerCache[key] = { at: Date.now(), symbols, maxLev };
   return symbols;
 }
-async function fetchBrokerTickers(exchange) {
-  if (tickerCache[exchange] && Date.now() - tickerCache[exchange].at < 60 * 1000) return tickerCache[exchange].map;
+async function fetchBrokerTickers(exchange, marketType = 'futures') {
+  const key = exchange + '|' + marketType;
+  if (tickerCache[key] && Date.now() - tickerCache[key].at < 60 * 1000) return tickerCache[key].map;
   const broker = BROKERS[exchange];
-  const rows = await fetchJson(broker.api + '/ticker/24hr');
   const map = new Map();
-  for (const t of Array.isArray(rows) ? rows : []) {
-    if (!String(t.symbol || '').endsWith('USDT')) continue;
-    map.set(t.symbol.slice(0, -4), {
-      price: Number(t.lastPrice), change24h: Number(t.priceChangePercent),
-      volume24h: Number(t.quoteVolume),
-    });
+  if (marketType === 'futures' && exchange === 'mexc') {
+    const j = await fetchJson(broker.futuresApi + '/ticker');
+    for (const t of (j && j.data) || []) {
+      if (!String(t.symbol || '').endsWith('_USDT')) continue;
+      map.set(t.symbol.slice(0, -5), {
+        price: Number(t.lastPrice),
+        change24h: isFinite(t.riseFallRate) ? Number(t.riseFallRate) * 100 : NaN,
+        volume24h: Number(t.amount24),
+      });
+    }
+  } else {
+    const base = marketType === 'futures' ? broker.futuresApi : broker.api;
+    const rows = await fetchJson(base + '/ticker/24hr');
+    for (const t of Array.isArray(rows) ? rows : []) {
+      if (!String(t.symbol || '').endsWith('USDT')) continue;
+      map.set(t.symbol.slice(0, -4), {
+        price: Number(t.lastPrice), change24h: Number(t.priceChangePercent),
+        volume24h: Number(t.quoteVolume),
+      });
+    }
   }
-  tickerCache[exchange] = { at: Date.now(), map };
+  if (!map.size) throw new Error(broker.label + ' ' + marketType + ' tickers khali aaye');
+  tickerCache[key] = { at: Date.now(), map };
   return map;
 }
 async function fetchMarketBinance() {
@@ -237,18 +285,20 @@ async function fetchMarketBinance() {
   return { source: 'Binance public data', btcDominance: null, coins };
 }
 
-async function fetchMarket(force = false, exchange = 'binance') {
-  if (!force && marketCache.coins.length && marketCache.exchange === exchange && Date.now() - marketCache.at < 5 * 60 * 1000) return marketCache;
+async function fetchMarket(force = false, exchange = 'binance', marketType = 'futures') {
+  if (!force && marketCache.coins.length && marketCache.exchange === exchange && marketCache.marketType === marketType && Date.now() - marketCache.at < 5 * 60 * 1000) return marketCache;
   let market;
   try { market = await fetchMarketCoinGecko(); }
   catch (e1) {
     try { market = await fetchMarketBinance(); }
     catch (e2) { throw new Error('Live market data unavailable (' + e1.message + '; fallback: ' + e2.message + '). Check the server internet connection and try again.'); }
   }
-  // Overlay selected broker's own Spot USDT price/change/volume and mark
+  // Overlay selected broker+market's own price/change/volume and mark
   // listing. Discovery may come from CoinGecko; signal prices never do.
+  // If the exact broker/market data fails, this throws — no fallback to
+  // the other market or broker for a signal.
   const broker = BROKERS[exchange];
-  const [symbols, tickers] = await Promise.all([fetchBrokerSymbols(exchange), fetchBrokerTickers(exchange)]);
+  const [symbols, tickers] = await Promise.all([fetchBrokerSymbols(exchange, marketType), fetchBrokerTickers(exchange, marketType)]);
   market.coins = market.coins.map((c) => {
     const t = tickers.get(c.symbol);
     const listed = symbols.has(c.symbol) && Boolean(t) && isFinite(t.price) && t.price > 0;
@@ -258,39 +308,66 @@ async function fetchMarket(force = false, exchange = 'binance') {
       volume24h: listed && isFinite(t.volume24h) ? t.volume24h : c.volume24h };
   });
   market.exchange = exchange;
-  market.source = 'Discovery: CoinGecko top-100 · Signal data: ' + broker.label + ' Spot USDT (Futures liquidation broker app mein confirm karo)';
+  market.marketType = marketType;
+  market.source = 'Discovery: CoinGecko top-100 · Signal data: ' + broker.label + ' ' +
+    (marketType === 'spot' ? 'Spot USDT' : 'Futures USDT perpetual (asal futures candles/funding/OI)') +
+    ' · Asal liquidation broker app mein confirm karo';
   market.fearGreed = await fetchFearGreed();
   market.at = Date.now();
   marketCache = market;
   return market;
 }
 
-/* ---------------- candles (selected broker Spot USDT) -------------------- */
-async function fetchCandlesBroker(exchange, symbol, intervalMin, limit = 220) {
-  const cacheKey = exchange + '|' + symbol + '|' + intervalMin + '|' + limit;
+/* ---------------- candles (selected broker + market) --------------------- */
+async function fetchCandlesBroker(exchange, symbol, intervalMin, limit = 220, marketType = 'futures') {
+  const cacheKey = exchange + '|' + marketType + '|' + symbol + '|' + intervalMin + '|' + limit;
   const hit = candleCache.get(cacheKey);
   if (hit && Date.now() - hit.at < 45 * 1000) return hit.candles;
   const broker = BROKERS[exchange];
-  const pair = broker.pair(symbol);
+  const pair = pairFor(exchange, symbol, marketType);
   const intervalMap = { 1: '1m', 3: '3m', 5: '5m', 15: '15m', 30: '30m', 60: '1h', 240: '4h' };
   let interval = intervalMap[intervalMin];
   if (!interval) throw new Error('Unsupported timeframe ' + intervalMin);
-  if (exchange === 'mexc' && intervalMin === 3) {
-    // MEXC Spot has no 3m: aggregate real 1m candles.
-    const m1 = await fetchCandlesBroker(exchange, symbol, 1, 660);
-    const m3 = aggregateCandles(m1, 3);
-    if (m3.length < 30) throw new Error('Not enough ' + broker.label + ' 3m candles for ' + symbol);
-    candleCache.set(cacheKey, { at: Date.now(), candles: m3 });
-    return m3;
+  let candles;
+  if (marketType === 'futures' && exchange === 'mexc') {
+    // MEXC Futures intervals: Min1/Min5/Min15/Min30/Min60/Hour4. No Min3:
+    // aggregate real 1m futures candles into 3m.
+    if (intervalMin === 3) {
+      const m1 = await fetchCandlesBroker(exchange, symbol, 1, 660, marketType);
+      const m3 = aggregateCandles(m1, 3);
+      if (m3.length < 30) throw new Error('Not enough MEXC Futures 3m candles for ' + symbol);
+      candleCache.set(cacheKey, { at: Date.now(), candles: m3 });
+      return m3;
+    }
+    const mexcInterval = { 1: 'Min1', 5: 'Min5', 15: 'Min15', 30: 'Min30', 60: 'Min60', 240: 'Hour4' }[intervalMin];
+    const j = await fetchJson(broker.futuresApi + '/kline/' + encodeURIComponent(pair) + '?interval=' + mexcInterval);
+    const d = j && j.data;
+    if (!j || j.success !== true || !d || !Array.isArray(d.time) || d.time.length < 30) {
+      throw new Error(symbol + ' MEXC Futures par listed nahi ya candles kam hain');
+    }
+    candles = d.time.map((t, i) => ({ t: Number(t) * 1000, o: +d.open[i], h: +d.high[i], l: +d.low[i], c: +d.close[i], v: +d.vol[i] }))
+      .filter((c) => isFinite(c.t) && isFinite(c.c) && c.c > 0)
+      .slice(-limit);
+  } else {
+    if (exchange === 'mexc' && marketType === 'spot' && intervalMin === 3) {
+      // MEXC Spot has no 3m: aggregate real 1m candles.
+      const m1 = await fetchCandlesBroker(exchange, symbol, 1, 660, marketType);
+      const m3 = aggregateCandles(m1, 3);
+      if (m3.length < 30) throw new Error('Not enough ' + broker.label + ' Spot 3m candles for ' + symbol);
+      candleCache.set(cacheKey, { at: Date.now(), candles: m3 });
+      return m3;
+    }
+    if (exchange === 'mexc' && marketType === 'spot' && intervalMin === 60) interval = '60m';
+    const base = marketType === 'futures' ? broker.futuresApi : broker.api;
+    const rows = await fetchJson(base + '/klines?symbol=' + encodeURIComponent(pair) +
+      '&interval=' + interval + '&limit=' + limit);
+    if (!Array.isArray(rows) || rows.length < 30) {
+      throw new Error(symbol + ' ' + broker.label + ' ' + (marketType === 'spot' ? 'Spot' : 'Futures') + ' par listed nahi ya candles kam hain');
+    }
+    candles = rows.map((r) => ({ t: Number(r[0]), o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] }))
+      .filter((c) => isFinite(c.t) && isFinite(c.c) && c.c > 0);
   }
-  if (exchange === 'mexc' && intervalMin === 60) interval = '60m';
-  const rows = await fetchJson(broker.api + '/klines?symbol=' + encodeURIComponent(pair) +
-    '&interval=' + interval + '&limit=' + limit);
-  if (!Array.isArray(rows) || rows.length < 30) {
-    throw new Error(symbol + ' ' + broker.label + ' par listed nahi ya candles kam hain');
-  }
-  const candles = rows.map((r) => ({ t: Number(r[0]), o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] }))
-    .filter((c) => isFinite(c.t) && isFinite(c.c) && c.c > 0);
+  if (candles.length < 30) throw new Error(symbol + ' ke ' + broker.label + ' ' + marketType + ' candles kam hain');
   candleCache.set(cacheKey, { at: Date.now(), candles });
   if (candleCache.size > 400) candleCache.clear();
   return candles;
@@ -309,22 +386,30 @@ function aggregateCandles(candles, minutes) {
   return [...buckets.values()].filter((b) => b.n >= minutes)
     .sort((a, b) => a.t - b.t).map(({ n, ...rest }) => rest);
 }
-async function fetchOrderFlow(exchange, symbol) {
-  const fk = exchange + '|' + symbol;
+async function fetchOrderFlow(exchange, symbol, marketType = 'futures') {
+  const fk = exchange + '|' + marketType + '|' + symbol;
   const fh = flowCache.get(fk);
   if (fh && Date.now() - fh.at < 30 * 1000) return fh.flow;
-  // Micro order-flow proxy: order-book imbalance (top levels) + spread.
-  // Labelled as a proxy in UI; never presented as true trade delta.
+  // Micro order-flow proxy: order-book imbalance (top levels) + spread,
+  // from the exact selected broker+market book. Labelled proxy in UI.
   try {
     const broker = BROKERS[exchange];
-    const pair = broker.pair(symbol);
-    const [book, depth] = await Promise.all([
-      fetchJson(broker.api + '/ticker/bookTicker?symbol=' + encodeURIComponent(pair), 8000),
-      fetchJson(broker.api + '/depth?symbol=' + encodeURIComponent(pair) + '&limit=20', 8000),
-    ]);
-    const bid = Number(book.bidPrice), ask = Number(book.askPrice);
+    const pair = pairFor(exchange, symbol, marketType);
+    let bids, asks;
+    if (marketType === 'futures' && exchange === 'mexc') {
+      const j = await fetchJson(broker.futuresApi + '/depth/' + encodeURIComponent(pair) + '?limit=20', 8000);
+      const d = j && j.data;
+      if (!d) throw new Error('MEXC Futures depth unavailable');
+      bids = d.bids; asks = d.asks;
+    } else {
+      const base = marketType === 'futures' ? broker.futuresApi : broker.api;
+      const depth = await fetchJson(base + '/depth?symbol=' + encodeURIComponent(pair) + '&limit=20', 8000);
+      bids = depth.bids; asks = depth.asks;
+    }
+    const bid = bids && bids[0] ? Number(bids[0][0]) : NaN;
+    const ask = asks && asks[0] ? Number(asks[0][0]) : NaN;
     const sum = (rows) => (rows || []).reduce((a, r) => a + (Number(r[0]) * Number(r[1]) || 0), 0);
-    const bidUsd = sum(depth.bids), askUsd = sum(depth.asks);
+    const bidUsd = sum(bids), askUsd = sum(asks);
     const imbalance = bidUsd + askUsd > 0 ? (bidUsd - askUsd) / (bidUsd + askUsd) : 0;
     const flow = {
       bid, ask,
@@ -334,6 +419,66 @@ async function fetchOrderFlow(exchange, symbol) {
     flowCache.set(fk, { at: Date.now(), flow });
     return flow;
   } catch (e) { return null; }
+}
+
+const futuresInfoCache = new Map();
+async function fetchFuturesInfo(exchange, symbol) {
+  // Real futures extras: funding rate + next funding, mark/index price,
+  // open interest, max leverage where publicly obtainable (MEXC detail;
+  // Binance public API does not expose leverage brackets — honest null).
+  const key = exchange + '|' + symbol;
+  const hit = futuresInfoCache.get(key);
+  if (hit && Date.now() - hit.at < 60 * 1000) return hit.info;
+  const broker = BROKERS[exchange];
+  const pair = broker.futuresPair(symbol);
+  let info;
+  if (exchange === 'binance') {
+    const [prem, oi] = await Promise.all([
+      fetchJson(broker.futuresApi + '/premiumIndex?symbol=' + encodeURIComponent(pair), 10000),
+      fetchJson(broker.futuresDataApi + '/openInterestHist?symbol=' + encodeURIComponent(pair) + '&period=5m&limit=2', 10000)
+        .catch(() => null),
+    ]);
+    const lastOi = Array.isArray(oi) && oi.length ? oi[oi.length - 1] : null;
+    info = {
+      fundingRate: isFinite(prem.lastFundingRate) ? Number(prem.lastFundingRate) : null,
+      nextFundingTime: isFinite(prem.nextFundingTime) ? Number(prem.nextFundingTime) : null,
+      markPrice: isFinite(prem.markPrice) ? Number(prem.markPrice) : null,
+      indexPrice: isFinite(prem.indexPrice) ? Number(prem.indexPrice) : null,
+      openInterest: lastOi && isFinite(lastOi.sumOpenInterest) ? Number(lastOi.sumOpenInterest) : null,
+      openInterestValue: lastOi && isFinite(lastOi.sumOpenInterestValue) ? Number(lastOi.sumOpenInterestValue) : null,
+      maxLeverage: null,
+      maxLeverageNote: 'Binance public API max leverage nahi deta — app mein confirm karo',
+    };
+  } else {
+    const [fund, tick, detail] = await Promise.all([
+      fetchJson(broker.futuresApi + '/funding_rate/' + encodeURIComponent(pair), 10000),
+      fetchJson(broker.futuresApi + '/ticker?symbol=' + encodeURIComponent(pair), 10000).catch(() => null),
+      fetchJson(broker.futuresApi + '/detail?symbol=' + encodeURIComponent(pair), 10000).catch(() => null),
+    ]);
+    const f = (fund && fund.data) || {};
+    const t = (tick && tick.data) || {};
+    const det = (detail && detail.data) || {};
+    const contractSize = isFinite(det.contractSize) ? Number(det.contractSize) : null;
+    const holdVol = isFinite(t.holdVol) ? Number(t.holdVol) : null;
+    const oiCoin = holdVol !== null && contractSize ? holdVol * contractSize : null;
+    info = {
+      fundingRate: isFinite(f.fundingRate) ? Number(f.fundingRate) : (isFinite(t.fundingRate) ? Number(t.fundingRate) : null),
+      nextFundingTime: isFinite(f.nextSettleTime) ? Number(f.nextSettleTime) : null,
+      markPrice: isFinite(f.fairPrice) ? Number(f.fairPrice) : (isFinite(t.fairPrice) ? Number(t.fairPrice) : null),
+      indexPrice: isFinite(f.idxPrice) ? Number(f.idxPrice) : (isFinite(t.indexPrice) ? Number(t.indexPrice) : null),
+      openInterest: oiCoin,
+      openInterestValue: oiCoin !== null && isFinite(t.lastPrice) ? oiCoin * Number(t.lastPrice) : null,
+      maxLeverage: isFinite(det.maxLeverage) ? Number(det.maxLeverage) : null,
+      maxLeverageNote: isFinite(det.maxLeverage) ? 'MEXC contract detail se' : 'app mein confirm karo',
+      contractSize,
+    };
+  }
+  if (info.fundingRate === null && info.markPrice === null) {
+    throw new Error(symbol + ' ka ' + broker.label + ' Futures funding/mark data nahi mila');
+  }
+  futuresInfoCache.set(key, { at: Date.now(), info });
+  if (futuresInfoCache.size > 300) futuresInfoCache.clear();
+  return info;
 }
 
 /* ---------------- SMC analysis (pure functions) --------------------------- */
@@ -623,17 +768,44 @@ function analyzeCoinData(coin, tf, opts = {}) {
     (direction === 'BUY' ? price <= sl || price >= tp1 : price >= sl || price <= tp1);
   const cooldownActive = Boolean(opts.cooldownActive);
   const listed = coin.listed !== false;
+  const isFutures = settings.marketType !== 'spot';
+  const finfo = isFutures ? (opts.futuresInfo || null) : null;
+  const fundingRate = finfo && isFinite(finfo.fundingRate) ? finfo.fundingRate : null;
+  // Funding gate: bohat zyada funding direction ke khilaf ho to WAIT
+  // (BUY par longs funding dein ge, SELL par shorts). 0.05% = sakht hadd.
+  const fundingAgainst = fundingRate !== null &&
+    ((direction === 'BUY' && fundingRate >= 0.0005) || (direction === 'SELL' && fundingRate <= -0.0005));
+  const fundingWarn = fundingRate !== null && !fundingAgainst &&
+    ((direction === 'BUY' && fundingRate >= 0.0003) || (direction === 'SELL' && fundingRate <= -0.0003));
+  if (fundingWarn) reasons.push('⚠️ Funding ' + (fundingRate * 100).toFixed(4) + '% ' + direction + ' ke khilaf ja raha hai — hoshiyar');
+  if (fundingAgainst) reasons.push('🛑 Funding ' + (fundingRate * 100).toFixed(4) + '% bohat zyada ' + direction + ' ke khilaf hai — WAIT');
+  const maxLev = finfo && isFinite(finfo.maxLeverage) ? finfo.maxLeverage : null;
+  const leverageOverMax = isFutures && maxLev !== null && settings.leverage > maxLev;
+  const spotShortBlocked = !isFutures && direction === 'SELL';
+  if (spotShortBlocked) reasons.push('⚠️ Spot par SELL/short nahi hota — ye sirf Futures mein mumkin hai, Spot par ye signal trade mat karo');
   const checks = [
-    { label: 'Broker par listed (' + broker.label + ')', pass: listed, detail: listed ? broker.futuresPair(coin.symbol) : coin.symbol + ' ' + broker.label + ' par nahi hai' },
+    { label: 'Broker+market par listed (' + broker.label + ' ' + settings.marketLabel + ')', pass: listed, detail: listed ? pairFor(settings.exchange, coin.symbol, settings.marketType) : coin.symbol + ' ' + broker.label + ' ' + settings.marketLabel + ' par nahi hai' },
     { label: 'Trend first: 4H+1H agree (HH/HL ya LH/LL)', pass: Boolean(allowedDirection), detail: trend },
     { label: 'Counter-trend blocked', pass: !counterTrend, detail: allowedDirection ? 'sirf ' + allowedDirection : 'sideways/conflict — WAIT' },
     { label: 'Strength ≥ ' + settings.minStrength + '/100', pass: strength >= settings.minStrength, detail: strength + '/100' },
     { label: 'BTC momentum gate', pass: !btcGateBlocked, detail: btcGateBlocked ? 'BTC tez ' + (direction === 'SELL' ? 'upar' : 'neeche') + ' hai — ' + direction + ' blocked' : 'BTC ' + (isFinite(ctx.btcChange24h) ? ctx.btcChange24h.toFixed(2) + '% 24h' : '—') + ', breadth ' + (ctx.breadth ?? '—') + '%' },
     { label: 'Move thaka hua nahi (chase nahi)', pass: !exhausted, detail: exhausted ? 'price bohat ' + (direction === 'BUY' ? 'upar' : 'neeche') + ' ja chuka — pullback ka intezar' : 'position ' + positionPct.toFixed(0) + '%' + (setupRsi !== null ? ', RSI ' + setupRsi.toFixed(0) : '') },
     { label: 'Cooldown (2 SL ke baad rukna)', pass: !cooldownActive, detail: cooldownActive ? 'aaj 2 SL hit — bot ruka hua hai' : 'cooldown nahi hai' },
-    { label: 'Liquidation se pehle mehfooz SL', pass: liq.safe, detail: liq.safe
-      ? 'SL ' + (liq.slDistPct * 100).toFixed(2) + '% · est. liquidation ' + (liq.liqDistPct * 100).toFixed(2) + '% door'
-      : settings.leverage + 'x par SL liquidation ke qareeb/aage hai — max mehfooz ' + liq.maxSafeLeverage + 'x' },
+    ...(isFutures ? [
+      { label: 'Futures data asal hai (funding/mark/OI)', pass: Boolean(finfo), detail: finfo
+        ? 'funding ' + (fundingRate !== null ? (fundingRate * 100).toFixed(4) + '%' : '—') + ' · mark $' + fmtPrice(finfo.markPrice)
+        : 'Futures data nahi mila — WAIT, Spot data se signal nahi banega' },
+      { label: 'Funding direction ke khilaf zyada nahi', pass: !fundingAgainst, detail: fundingRate === null ? 'funding data nahi' : (fundingRate * 100).toFixed(4) + '%' + (fundingAgainst ? ' — bohat zyada khilaf, WAIT' : fundingWarn ? ' — khilaf hai, hoshiyar' : ' — theek hai') },
+      { label: 'Leverage coin ki max hadd ke andar', pass: !leverageOverMax, detail: maxLev !== null
+        ? settings.leverage + 'x / max ' + maxLev + 'x' + (leverageOverMax ? ' — leverage kam karo' : '')
+        : settings.leverage + 'x · max leverage app mein confirm karo' },
+      { label: 'Liquidation se pehle mehfooz SL', pass: liq.safe, detail: liq.safe
+        ? 'SL ' + (liq.slDistPct * 100).toFixed(2) + '% · est. liquidation ' + (liq.liqDistPct * 100).toFixed(2) + '% door'
+        : settings.leverage + 'x par SL liquidation ke qareeb/aage hai — max mehfooz ' + liq.maxSafeLeverage + 'x' },
+    ] : [
+      { label: 'Spot par trade mumkin hai', pass: !spotShortBlocked, detail: spotShortBlocked
+        ? '⚠️ Spot par SELL/short nahi hota — Futures select karo ya WAIT' : 'Spot BUY mumkin hai, leverage/liquidation nahi' },
+    ]),
     { label: 'Entry fresh hai (miss nahi hui)', pass: !entryMissed, detail: entryMissed ? 'entry miss ho gayi — trade mat lo' : 'valid ' + validUntil.slice(11, 16) + ' UTC tak' },
     { label: 'Reward ≥ 1:1.5', pass: rr >= 1.5, detail: '1:' + rr.toFixed(2) },
     { label: 'Entry zone within 2× ATR', pass: entryDistAtr <= 2, detail: entryDistAtr.toFixed(2) + '× ATR away' },
@@ -655,11 +827,47 @@ function analyzeCoinData(coin, tf, opts = {}) {
     direction, status: isSignal ? 'SIGNAL' : 'WAIT',
     strength, entry, entryZone, sl, tp1, tp2, rr,
     exchange: settings.exchange, brokerLabel: broker.label,
-    pair: broker.futuresPair(coin.symbol), dataPair: broker.pair(coin.symbol),
-    dataNote: broker.label + ' Spot USDT candles (Futures API server se blocked hai; asal liquidation/max leverage broker app mein confirm karo)',
-    leverage: settings.leverage, marginMode: settings.marginMode,
-    liquidation: liq.liquidation, liqDistPct: liq.liqDistPct, slDistPct: liq.slDistPct,
-    maxSafeLeverage: liq.maxSafeLeverage, leverageSafe: liq.safe,
+    marketType: settings.marketType, marketLabel: settings.marketLabel,
+    pair: pairFor(settings.exchange, coin.symbol, settings.marketType),
+    dataPair: pairFor(settings.exchange, coin.symbol, settings.marketType),
+    dataNote: isFutures
+      ? broker.label + ' Futures USDT perpetual ki asal candles/funding/OI · Asal liquidation broker app mein confirm karo'
+      : broker.label + ' Spot USDT ki asal candles · Spot par leverage/liquidation nahi hota' + (spotShortBlocked ? ' · ⚠️ Spot SELL/short mumkin nahi' : ''),
+    leverage: isFutures ? settings.leverage : null,
+    marginMode: isFutures ? settings.marginMode : null,
+    liquidation: isFutures ? liq.liquidation : null,
+    liqDistPct: isFutures ? liq.liqDistPct : null, slDistPct: liq.slDistPct,
+    maxSafeLeverage: isFutures ? liq.maxSafeLeverage : null, leverageSafe: isFutures ? liq.safe : true,
+    fundingRate, fundingWarn, fundingAgainst,
+    nextFundingTime: finfo ? finfo.nextFundingTime : null,
+    markPrice: finfo ? finfo.markPrice : null,
+    indexPrice: finfo ? finfo.indexPrice : null,
+    openInterest: finfo ? finfo.openInterest : null,
+    openInterestValue: finfo ? finfo.openInterestValue : null,
+    maxLeverage: maxLev,
+    spotShortBlocked,
+    tradePlan: {
+      tp1PartialPct: 50,
+      tp1Action: 'TP1 par aadhi position band karo, baqi ka SL entry par le aao (breakeven)',
+      tp2Action: 'TP2 par baqi position band karo',
+      riskNote: 'Ek trade par account ka 1% se zyada risk mat lo',
+    },
+    orderChecklist: isFutures ? [
+      '1) ' + broker.label + ' app mein Futures kholo, pair ' + pairFor(settings.exchange, coin.symbol, settings.marketType) + ' select karo',
+      '2) Margin mode ' + settings.marginMode + ' aur leverage ' + settings.leverage + 'x set karo',
+      '3) ' + direction + ' limit order entry zone $' + fmtPrice(entryZone.low) + ' – $' + fmtPrice(entryZone.high) + ' mein lagao',
+      '4) SL $' + fmtPrice(sl) + ' foran lagao — SL liquidation ($' + fmtPrice(liq.liquidation) + ' est.) se pehle hai, app mein confirm karo',
+      '5) TP1 $' + fmtPrice(tp1) + ' par aadhi position band + SL breakeven, TP2 $' + fmtPrice(tp2) + ' par baqi band',
+      '6) Signal valid ' + validUntil.slice(11, 16) + ' UTC tak — price zone se bahar ho to order cancel kar do',
+    ] : [
+      '1) ' + broker.label + ' app mein Spot kholo, pair ' + pairFor(settings.exchange, coin.symbol, settings.marketType) + ' select karo',
+      direction === 'SELL'
+        ? '2) ⚠️ Spot par SELL/short nahi hota — ye trade Spot par mat lagao, Futures select karo'
+        : '2) BUY limit order entry zone $' + fmtPrice(entryZone.low) + ' – $' + fmtPrice(entryZone.high) + ' mein lagao',
+      '3) SL $' + fmtPrice(sl) + ' ka plan rakho (Spot par stop-limit jahan mumkin ho)',
+      '4) TP1 $' + fmtPrice(tp1) + ' par aadha becho, TP2 $' + fmtPrice(tp2) + ' par baqi',
+      '5) Signal valid ' + validUntil.slice(11, 16) + ' UTC tak — price zone se bahar ho to order cancel kar do',
+    ],
     setupTf, setupTrend: trendSetup, orderFlow: flow,
     generatedAt, validUntil, entryMissed, cooldownActive,
     plan: {
@@ -693,33 +901,40 @@ function prelimScore(coin) {
 
 async function analyzeOne(coin, settingsInput, marketContext, cooldownActive) {
   const settings = normalizeSettings(settingsInput || {});
-  if (coin.listed === false) throw new Error(coin.symbol + ' ' + settings.brokerLabel + ' par listed nahi hai — signal nahi ban sakta');
+  if (coin.listed === false) throw new Error(coin.symbol + ' ' + settings.brokerLabel + ' ' + settings.marketLabel + ' par listed nahi hai — signal nahi ban sakta');
   const ex = settings.exchange;
+  const mt = settings.marketType;
   const [h4, h1, mSetup] = await Promise.all([
-    fetchCandlesBroker(ex, coin.symbol, 240),
-    fetchCandlesBroker(ex, coin.symbol, 60),
-    fetchCandlesBroker(ex, coin.symbol, settings.setupTf),
+    fetchCandlesBroker(ex, coin.symbol, 240, 220, mt),
+    fetchCandlesBroker(ex, coin.symbol, 60, 220, mt),
+    fetchCandlesBroker(ex, coin.symbol, settings.setupTf, 220, mt),
   ]);
   const [m5r, m3r] = await Promise.allSettled([
-    fetchCandlesBroker(ex, coin.symbol, 5), fetchCandlesBroker(ex, coin.symbol, 3),
+    fetchCandlesBroker(ex, coin.symbol, 5, 220, mt), fetchCandlesBroker(ex, coin.symbol, 3, 220, mt),
   ]);
   let m5 = m5r.status === 'fulfilled' ? m5r.value : null;
   let m3 = m3r.status === 'fulfilled' ? m3r.value : null;
   if (settings.entryTfPref === '5m') m3 = m3; // dono rakho, label preference dikhata hai
   const entryTf = settings.entryTfPref !== 'auto' ? settings.entryTfPref
     : (m5 && m3 ? '5m/3m' : m5 ? '5m' : m3 ? '3m' : 'unavailable');
-  const orderFlow = await fetchOrderFlow(ex, coin.symbol);
+  const orderFlow = await fetchOrderFlow(ex, coin.symbol, mt);
+  let futuresInfo = null, futuresInfoError = null;
+  if (mt === 'futures') {
+    try { futuresInfo = await fetchFuturesInfo(ex, coin.symbol); }
+    catch (e) { futuresInfoError = e.message; }
+  }
   const lastClose = (m5 && m5[m5.length - 1].c) || (m3 && m3[m3.length - 1].c) || coin.price;
   const brokerCoin = { ...coin, price: lastClose };
   const result = analyzeCoinData(brokerCoin,
     { h4, h1, m15: mSetup, mSetup, m5, m3, entryTf },
-    { settings, marketContext, cooldownActive, orderFlow });
+    { settings, marketContext, cooldownActive, orderFlow, futuresInfo });
   if (!m5 || !m3) {
     result.smallTfError = [
       !m5 ? '5m: ' + (m5r.reason && m5r.reason.message) : null,
       !m3 ? '3m: ' + (m3r.reason && m3r.reason.message) : null,
     ].filter(Boolean).join('; ');
   }
+  if (futuresInfoError) result.futuresInfoError = futuresInfoError;
   result.candles = h1.slice(-120);
   return result;
 }
@@ -729,7 +944,7 @@ async function updateOutcomes() {
   const open = db.signals.filter((x) => !x.outcome || x.outcome === 'OPEN').slice(0, 20);
   for (const sig of open) {
     try {
-      const candles = await fetchCandlesBroker(sig.exchange || 'binance', sig.symbol, 5, 500);
+      const candles = await fetchCandlesBroker(sig.exchange || 'binance', sig.symbol, 5, 500, sig.marketType || 'spot');
       const r = outcomeFromCandles(sig, candles);
       if (r.outcome !== 'OPEN' && r.outcome !== sig.outcome) {
         sig.outcome = r.outcome; sig.outcomeAt = r.at; sig.outcomeAmbiguous = r.ambiguous;
@@ -751,7 +966,7 @@ async function runAnalysis(settingsInput) {
   const settings = normalizeSettings(settingsInput || {});
   if (runningAnalysis) return runningAnalysis;
   runningAnalysis = (async () => {
-    const market = await fetchMarket(true, settings.exchange);
+    const market = await fetchMarket(true, settings.exchange, settings.marketType);
     const tradable = market.coins.filter((c) => isTradable(c.symbol) && c.listed);
     const up = tradable.filter((c) => (c.change24h || 0) > 0).length;
     const breadth = tradable.length ? Math.round((up / tradable.length) * 100) : 0;
@@ -804,6 +1019,19 @@ async function runAnalysis(settingsInput) {
       tag: analyzedSymbols.has(c.symbol) ? 'SMC ✓' : errorSymbols.has(c.symbol) ? 'no pair' : '',
     }));
 
+    const performance = {};
+    for (const sig of db.signals) {
+      const k = (sig.exchange || 'binance') + '|' + (sig.marketType || 'spot');
+      if (!performance[k]) performance[k] = { exchange: sig.exchange || 'binance', marketType: sig.marketType || 'spot', total: 0, tp: 0, sl: 0, open: 0, winRate: null };
+      const g = performance[k]; g.total += 1;
+      if (sig.outcome && sig.outcome.indexOf('TP') === 0) g.tp += 1;
+      else if (sig.outcome === 'SL HIT') g.sl += 1;
+      else g.open += 1;
+    }
+    for (const g of Object.values(performance)) {
+      const closed = g.tp + g.sl;
+      g.winRate = closed ? Math.round((g.tp / closed) * 100) : null;
+    }
     const snapshot = {
       at: new Date().toISOString(),
       version: VERSION, settings, settingsKey: settingsKey(settings),
@@ -816,7 +1044,7 @@ async function runAnalysis(settingsInput) {
         fearGreed: market.fearGreed,
         topMover: ranked[0] ? { symbol: ranked[0].symbol, change24h: ranked[0].change24h } : null,
       },
-      pick,
+      pick, performance,
       candidates: analyzed.map(({ candles, ...rest }) => rest),
       scanList,
       errors,
@@ -825,6 +1053,7 @@ async function runAnalysis(settingsInput) {
     if (pick.status === 'SIGNAL') {
       const dupe = db.signals.some((s) =>
         s.symbol === pick.symbol && s.direction === pick.direction && (s.exchange || 'binance') === pick.exchange &&
+        (s.marketType || 'spot') === pick.marketType &&
         Math.abs(s.entry - pick.entry) / pick.entry < 0.001 &&
         Date.now() - new Date(s.at).getTime() < DAILY_MS);
       if (!dupe) {
@@ -832,8 +1061,8 @@ async function runAnalysis(settingsInput) {
           at: snapshot.at, symbol: pick.symbol, direction: pick.direction,
           entry: pick.entry, sl: pick.sl, tp1: pick.tp1, tp2: pick.tp2,
           strength: pick.strength, rr: pick.rr, outcome: 'OPEN',
-          exchange: pick.exchange, pair: pick.pair, leverage: pick.leverage,
-          marginMode: pick.marginMode, liquidation: pick.liquidation,
+          exchange: pick.exchange, marketType: pick.marketType, pair: pick.pair, leverage: pick.leverage,
+          marginMode: pick.marginMode, liquidation: pick.liquidation, fundingRate: pick.fundingRate,
           validUntil: pick.validUntil, setupTf: pick.setupTf,
         });
         db.signals = db.signals.slice(0, 100);
@@ -851,10 +1080,10 @@ async function analyzeCoinBySymbol(symbol, settingsInput) {
   const settings = normalizeSettings(settingsInput || {});
   const clean = String(symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (!clean) throw new Error('Give a coin symbol, e.g. BTC');
-  const market = await fetchMarket(false, settings.exchange);
+  const market = await fetchMarket(false, settings.exchange, settings.marketType);
   const coin = market.coins.find((c) => c.symbol === clean);
   if (!coin) throw new Error(clean + ' was not found in the top-100 market scan.');
-  if (!coin.listed) throw new Error(clean + ' ' + settings.brokerLabel + ' par listed nahi hai — is broker par signal nahi ban sakta');
+  if (!coin.listed) throw new Error(clean + ' ' + settings.brokerLabel + ' ' + settings.marketLabel + ' par listed nahi hai — is broker/market par signal nahi ban sakta');
   const tradable = market.coins.filter((c) => isTradable(c.symbol) && c.listed);
   const breadth = tradable.length ? Math.round((tradable.filter((c) => (c.change24h || 0) > 0).length / tradable.length) * 100) : 0;
   const btc = market.coins.find((c) => c.symbol === 'BTC');
@@ -1060,4 +1289,4 @@ if (require.main === module) {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-module.exports = { fmtPrice, analyzeCoinData, analyzeCoinBySymbol, atr, structure, strictTrend, aggregateCandles, smallTfConfirmation, isTradable, telegramBot, normalizeSettings, liquidationPlan, outcomeFromCandles, VERSION };
+module.exports = { fmtPrice, analyzeCoinData, analyzeCoinBySymbol, atr, structure, strictTrend, aggregateCandles, smallTfConfirmation, isTradable, telegramBot, normalizeSettings, liquidationPlan, outcomeFromCandles, fetchCandlesBroker, fetchFuturesInfo, fetchMarket, VERSION };

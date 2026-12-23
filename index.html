@@ -231,7 +231,7 @@
       <div class="logo"><img src="/icon.jpg" alt="JBK Signal Bot" width="46" height="46"></div>
       <div>
         <h1><span class="grad">AI Trading Bot</span>
-          <span class="sub">JBK Signal Bot v1.5.0 · ⚡ Trend 4H+1H → Setup 15m/30m → Entry 3m/5m · signals only</span>
+          <span class="sub">JBK Signal Bot v1.6.0 · ⚡ Trend 4H+1H → Setup 15m/30m → Entry 3m/5m · signals only</span>
         </h1>
         <div class="live"><span class="dot" id="liveDot"></span><span id="liveText">Live market data · loading…</span></div>
       </div>
@@ -260,24 +260,31 @@
   </section>
 
   <section class="card" id="settingsCard">
-    <h2>🏦 Broker aur leverage <span class="hint">signal isi broker ke chart par banega</span></h2>
+    <h2>🏦 Broker, market aur leverage <span class="hint">signal isi broker aur isi market ke chart par banega</span></h2>
     <div class="settings-grid">
       <div><div class="set-lab">Broker select karo</div>
         <div class="chip-row" id="brokerChips">
           <span class="chip" data-ex="binance" onclick="setBroker('binance')">🟡 Binance</span>
           <span class="chip" data-ex="mexc" onclick="setBroker('mexc')">🟢 MEXC</span>
         </div>
-        <p class="small muted" style="margin:8px 0 0">Candles broker ke Spot USDT market se aati hain (Futures API server se blocked hai). Asal liquidation aur max leverage broker app mein confirm karo.</p>
+        <p class="small muted" style="margin:8px 0 0" id="marketNote">Futures select hai: asal Futures candles, funding aur open interest use hoga.</p>
       </div>
-      <div><div class="set-lab">Leverage</div>
+      <div><div class="set-lab">Market select karo</div>
+        <div class="chip-row" id="marketChips">
+          <span class="chip" data-mt="futures" onclick="setMarketType('futures')">📈 Futures</span>
+          <span class="chip" data-mt="spot" onclick="setMarketType('spot')">💰 Spot</span>
+        </div>
+        <p class="small muted" style="margin:8px 0 0">Futures mein BUY/SELL dono + leverage. Spot mein leverage/liquidation nahi aur SELL/short mumkin nahi.</p>
+      </div>
+      <div id="levBlock"><div class="set-lab">Leverage (sirf Futures)</div>
         <div class="chip-row" id="levChips"></div>
         <label style="margin-top:9px">Apna leverage (x)<input id="levCustom" type="number" min="1" max="125" step="1" onchange="setLeverage(this.value)"></label>
       </div>
-      <div><div class="set-lab">Margin mode</div>
+      <div><div id="marginBlock"><div class="set-lab">Margin mode (sirf Futures)</div>
         <div class="chip-row" id="marginChips">
           <span class="chip" data-mm="isolated" onclick="setMargin('isolated')">Isolated</span>
           <span class="chip" data-mm="cross" onclick="setMargin('cross')">Cross</span>
-        </div>
+        </div></div>
         <label style="margin-top:9px">Setup chart (SMC)
           <select id="setupTfSel" onchange="setSetupTf(this.value)"><option value="15">15 minute</option><option value="30">30 minute</option></select></label>
       </div>
@@ -331,6 +338,7 @@
       <div class="levels" id="ticketLevels"></div>
     </div>
     <div class="plan" id="ticketPlan"></div>
+    <div id="orderChecklist"></div>
     <div id="waitReasons"></div>
     <div class="actions">
       <button class="small" onclick="copySignal()">📋 Copy signal</button>
@@ -410,13 +418,14 @@
       <span class="chip" data-f="SL" onclick="setHistFilter('SL')">🛑 SL hit</span>
       <span class="chip" data-f="OPEN" onclick="setHistFilter('OPEN')">⏳ Open</span>
     </div>
+    <p class="small muted" id="perfSummary" style="margin:0 0 12px"></p>
     <div class="table-wrap"><table id="historyTable"></table></div>
     <div class="empty hidden" id="histEmpty">Is filter mein abhi koi signal nahi hai.</div>
   </section>
 
   <footer>
     🎓 Educational only — not financial advice. Signals can be wrong; never risk money you cannot afford to lose.<br>
-    Signals-only bot v1.5.0: it cannot place trades and never asks for API keys. · Trend ke khilaf signal kabhi nahi. · SL liquidation se pehle mehfooz na ho to WAIT.
+    Signals-only bot v1.6.0: it cannot place trades and never asks for API keys. · Trend ke khilaf signal kabhi nahi. · Futures mein SL liquidation se pehle mehfooz na ho to WAIT. · Spot par SELL/short mumkin nahi.
   </footer>
 </div>
 <div id="toast"></div>
@@ -431,11 +440,17 @@ const store={
 let watchlist=store.get('watchlist',[]);
 let autoRefresh=!!store.get('autoRefresh',false);
 let soundOn=!!store.get('soundOn',false);
-let botSettings=Object.assign({exchange:'binance',leverage:10,marginMode:'isolated',setupTf:15,entryTfPref:'auto',minStrength:80},store.get('botSettings',{}));
+let botSettings=Object.assign({exchange:'binance',marketType:'futures',leverage:10,marginMode:'isolated',setupTf:15,entryTfPref:'auto',minStrength:80},store.get('botSettings',{}));
+if(botSettings.marketType!=='spot') botSettings.marketType='futures';
 function settingsQuery(){ return '?'+new URLSearchParams(botSettings).toString(); }
 function paintSettings(){
   Array.prototype.forEach.call(document.querySelectorAll('#brokerChips .chip'),function(c){ c.classList.toggle('active',c.getAttribute('data-ex')===botSettings.exchange); });
   Array.prototype.forEach.call(document.querySelectorAll('#marginChips .chip'),function(c){ c.classList.toggle('active',c.getAttribute('data-mm')===botSettings.marginMode); });
+  Array.prototype.forEach.call(document.querySelectorAll('#marketChips .chip'),function(c){ c.classList.toggle('active',c.getAttribute('data-mt')===botSettings.marketType); });
+  var isFut=botSettings.marketType!=='spot';
+  $('levBlock').style.display=isFut?'':'none';
+  $('marginBlock').style.display=isFut?'':'none';
+  $('marketNote').textContent=isFut?'Futures select hai: asal Futures candles, funding aur open interest use hoga. Asal liquidation broker app mein confirm karo.':'Spot select hai: asal Spot candles use hongi. Leverage/liquidation nahi, aur Spot par SELL/short mumkin nahi.';
   $('levChips').innerHTML=[2,3,5,10,20].map(function(v){ return '<span class="chip'+(botSettings.leverage===v?' active':'')+'" onclick="setLeverage('+v+')">'+v+'x</span>'; }).join('');
   $('levCustom').value=botSettings.leverage;
   $('setupTfSel').value=String(botSettings.setupTf);
@@ -444,6 +459,7 @@ function paintSettings(){
   $('minStrengthVal').textContent=botSettings.minStrength;
 }
 function saveSettings(msg){ store.set('botSettings',botSettings); paintSettings(); toast(msg); runAnalysis(); }
+function setMarketType(mt){ botSettings.marketType=mt==='spot'?'spot':'futures'; saveSettings(mt==='spot'?'💰 Market: Spot — fresh scan…':'📈 Market: Futures — asal futures data se fresh scan…'); }
 function setBroker(ex){ botSettings.exchange=ex; saveSettings('🏦 Broker: '+(ex==='mexc'?'MEXC':'Binance')+' — fresh scan…'); }
 function setLeverage(v){ v=Math.min(125,Math.max(1,Math.round(Number(v)||10))); botSettings.leverage=v; saveSettings('⚡ Leverage '+v+'x — liquidation dobara check…'); }
 function setMargin(mm){ botSettings.marginMode=mm; saveSettings('Margin mode: '+mm); }
@@ -646,7 +662,8 @@ function showTicket(sig){
   badge.textContent=sig.status==='SIGNAL'?(sig.direction==='BUY'?'🟢 BUY':'🔴 SELL'):'⏳ WAIT · bias '+sig.direction;
   badge.className='badge '+(sig.status==='SIGNAL'?(sig.direction==='BUY'?'buy':'sell'):'wait');
   $('ticketBadges').innerHTML=trendBadge(sig)+
-    '<span class="tbadge">🏦 '+esc(sig.brokerLabel||botSettings.exchange)+' Futures · '+esc(sig.pair||sig.symbol)+' · '+esc(sig.leverage||botSettings.leverage)+'x '+esc(sig.marginMode||'')+'</span>'+
+    '<span class="tbadge">🏦 '+esc(sig.brokerLabel||botSettings.exchange)+' '+esc(sig.marketLabel||(sig.marketType==='spot'?'Spot':'Futures'))+' · '+esc(sig.pair||sig.symbol)+
+      (sig.marketType==='spot'?' · leverage nahi':' · '+esc(sig.leverage||botSettings.leverage)+'x '+esc(sig.marginMode||''))+'</span>'+
     '<span class="tbadge">⚡ Scalping · Entry TF: '+esc(sig.entryTf||'5m/3m')+'</span>'+
     '<span class="tbadge">4H '+esc(sig.trend4h)+' · 1H '+esc(sig.trend1h)+' · '+esc(sig.setupTf||15)+'m '+esc(sig.setupTrend||sig.trend15m)+'</span>'+
     '<span class="tbadge">'+(sig.positionPct<=50?'💎 Discount zone':'🔺 Premium zone')+' · '+sig.positionPct.toFixed(0)+'% of range</span>';
@@ -659,7 +676,12 @@ function showTicket(sig){
     level('🏆 Take profit 2',sig.tp2,'pos','Agli liquidity')+
     '<div class="level"><div class="k">⚖️ Risk : Reward</div><div class="v">1:'+sig.rr.toFixed(2)+'</div>'+
       '<div class="s">Kam az kam 1:1.5 · SL tang karke ratio nahi banta</div></div>'+
-    (isFinite(sig.liquidation)?level('💥 Est. liquidation',sig.liquidation,'neg',(sig.liqDistPct?(sig.liqDistPct*100).toFixed(2)+'% door · ':'')+'max mehfooz '+(sig.maxSafeLeverage||'—')+'x'):'')+
+    (sig.marketType!=='spot'&&isFinite(sig.liquidation)?level('💥 Est. liquidation',sig.liquidation,'neg',(sig.liqDistPct?(sig.liqDistPct*100).toFixed(2)+'% door · ':'')+'max mehfooz '+(sig.maxSafeLeverage||'—')+'x'+(sig.maxLeverage?' · coin max '+sig.maxLeverage+'x':'')):'')+
+    (sig.marketType!=='spot'&&isFinite(sig.fundingRate)?'<div class="level"><div class="k">💸 Funding rate</div><div class="v" style="font-size:15px">'+(sig.fundingRate*100).toFixed(4)+'%</div><div class="s">'+
+      (sig.nextFundingTime?'Next funding '+esc(new Date(sig.nextFundingTime).toLocaleTimeString()):'')+
+      (isFinite(sig.markPrice)?' · Mark $'+fmtPrice(sig.markPrice):'')+(isFinite(sig.indexPrice)?' · Index $'+fmtPrice(sig.indexPrice):'')+'</div></div>':'')+
+    (sig.marketType!=='spot'&&isFinite(sig.openInterestValue)?'<div class="level"><div class="k">📊 Open interest</div><div class="v" style="font-size:15px">$'+Math.round(sig.openInterestValue).toLocaleString('en-US')+'</div><div class="s">'+
+      (isFinite(sig.openInterest)?Number(sig.openInterest).toLocaleString('en-US',{maximumFractionDigits:2})+' '+esc(sig.symbol):'asal futures OI')+'</div></div>':'')+
     '<div class="level"><div class="k">⏰ Signal valid</div><div class="v" style="font-size:14px">'+
       esc(sig.validUntil?new Date(sig.validUntil).toLocaleTimeString():'—')+'</div><div class="s">Price zone se bahar ho to trade mat lo</div></div>'+
     '<div class="level"><div class="k">💲 Live price</div><div class="v'+(('$'+fmtPrice(sig.price)).length>13?' long':'')+'">$'+
@@ -677,6 +699,10 @@ function showTicket(sig){
     '<div class="plan-step"><div class="k">2️⃣ Setup · '+(sig.setupTf||15)+'m SMC</div><div class="v">'+esc(sig.plan.step2Setup)+'</div></div>'+
     '<div class="plan-step"><div class="k">3️⃣ Entry · 3m/5m</div><div class="v">'+esc(sig.plan.step3Entry)+'</div></div>'+
     '<div class="plan-step"><div class="k">🏦 Broker check</div><div class="v">'+esc(sig.dataNote||'')+'</div></div>' : '';
+  $('orderChecklist').innerHTML=
+    (sig.spotShortBlocked?'<div class="wait-box"><strong>⚠️ Spot par SELL/short nahi hota.</strong> Ye setup sirf Futures mein trade ho sakta hai — Spot par order mat lagao.</div>':'')+
+    (sig.orderChecklist&&sig.orderChecklist.length?'<div class="wait-box" style="margin-top:10px"><strong>📋 Order checklist:</strong><br>'+sig.orderChecklist.map(esc).join('<br>')+
+      (sig.tradePlan?'<br>🎯 TP1 par aadhi position band + SL breakeven, TP2 par baqi band. Ek trade par 1% se zyada risk mat lo.':'')+'</div>':'');
   $('waitReasons').innerHTML=sig.status==='WAIT'
     ? '<div class="wait-box"><strong>⏳ Why WAIT (signal kyun nahi):</strong> '+esc((sig.failedReasons||[]).join(' · '))+'</div>' : '';
   $('reasons').innerHTML=(sig.reasons||[]).map(function(r){return '<li>'+esc(r)+'</li>';}).join('');
@@ -692,14 +718,18 @@ function showTicket(sig){
 function signalText(){
   if(!current) return '';
   const s=current;
-  return '📈 JBK Signal Bot v1.5.0 — SMC Scalping Signal\n'+
+  return '📈 JBK Signal Bot v1.6.0 — SMC Scalping Signal\n'+
     (s.status==='SIGNAL'?(s.direction==='BUY'?'🟢 BUY ':'🔴 SELL '):'⏳ WAIT (bias '+s.direction+') ')+
     s.symbol+' ('+(s.name||'')+')\n'+
-    '🏦 Broker: '+(s.brokerLabel||'')+' Futures · Pair: '+(s.pair||s.symbol)+' · Leverage: '+(s.leverage||'')+'x '+(s.marginMode||'')+'\n'+
+    '🏦 Broker: '+(s.brokerLabel||'')+' '+(s.marketLabel||'Futures')+' · Pair: '+(s.pair||s.symbol)+
+      (s.marketType==='spot'?' · leverage/liquidation nahi':' · Leverage: '+(s.leverage||'')+'x '+(s.marginMode||''))+'\n'+
+    (s.marketType!=='spot'&&isFinite(s.fundingRate)?'💸 Funding: '+(s.fundingRate*100).toFixed(4)+'%'+(s.nextFundingTime?' · next '+new Date(s.nextFundingTime).toLocaleString():'')+'\n':'')+
+    (s.spotShortBlocked?'⚠️ Spot par SELL/short mumkin nahi\n':'')+
     'Trend: '+(s.trend||('4H '+s.trend4h+' / 1H '+s.trend1h))+' · Entry TF: '+(s.entryTf||'5m/3m')+'\n'+
     '🎯 Entry: $'+fmtPrice(s.entry)+'  (zone $'+fmtPrice(s.entryZone.low)+' – $'+fmtPrice(s.entryZone.high)+')\n'+
     '🛑 SL: $'+fmtPrice(s.sl)+'\n✅ TP1: $'+fmtPrice(s.tp1)+'\n🏆 TP2: $'+fmtPrice(s.tp2)+'\n'+
-    '💥 Est. liquidation: $'+fmtPrice(s.liquidation)+' · Max mehfooz leverage: '+(s.maxSafeLeverage||'—')+'x\n'+
+    (s.marketType!=='spot'&&isFinite(s.liquidation)?'💥 Est. liquidation: $'+fmtPrice(s.liquidation)+' · Max mehfooz leverage: '+(s.maxSafeLeverage||'—')+'x\n':'')+
+    (s.orderChecklist&&s.orderChecklist.length?'📋 Order checklist:\n'+s.orderChecklist.join('\n')+'\n':'')+
     '⏰ Valid: '+(s.validUntil?new Date(s.validUntil).toLocaleString():'—')+' tak\n'+
     '⚖️ R:R 1:'+s.rr.toFixed(2)+' · 💪 Strength '+s.strength+'/100\n'+
     (s.status==='WAIT'?'⏳ WAIT: '+(s.failedReasons||[]).join(' · ')+'\n':'')+
@@ -785,6 +815,10 @@ function setHistFilter(f){
 }
 function renderHistory(){
   $('historyCard').classList.remove('hidden');
+  var perf=snapshotData&&snapshotData.performance?Object.values(snapshotData.performance):[];
+  $('perfSummary').textContent=perf.length?('Performance: '+perf.map(function(g){
+    return g.exchange+' '+g.marketType+': '+g.total+' signal, TP '+g.tp+', SL '+g.sl+', open '+g.open+(g.winRate!==null?', win-rate '+g.winRate+'%':'');
+  }).join(' · ')):'Performance broker/market ke hisab se yahan dikhegi jab signals save honge.';
   const rows=(historyData||[]).filter(function(s){
     if(histFilter==='ALL') return true;
     if(histFilter==='BUY'||histFilter==='SELL') return s.direction===histFilter;
@@ -805,7 +839,7 @@ function renderHistory(){
       return '<tr><td>'+esc(new Date(s.at).toLocaleDateString())+'</td><td><strong>'+esc(s.symbol)+'</strong></td>'+
         '<td><span class="pill '+(s.direction==='BUY'?'buy':'sell')+'">'+esc(s.direction)+'</span></td>'+
         '<td>$'+fmtPrice(s.entry)+'</td><td>$'+fmtPrice(s.sl)+'</td><td>$'+fmtPrice(s.tp1)+'</td><td>$'+fmtPrice(s.tp2)+'</td>'+
-         '<td>'+s.strength+'/100'+(s.exchange?'<br><span class="muted small">'+esc(s.exchange)+' '+(s.leverage||'')+'x</span>':'')+'</td><td class="'+cls+'"><strong>'+esc(s.outcome||'OPEN')+'</strong></td></tr>';
+         '<td>'+s.strength+'/100'+(s.exchange?'<br><span class="muted small">'+esc(s.exchange)+' '+esc(s.marketType||'spot')+(s.leverage?' '+s.leverage+'x':'')+'</span>':'')+'</td><td class="'+cls+'"><strong>'+esc(s.outcome||'OPEN')+'</strong></td></tr>';
     }).join('');
 }
 
@@ -822,9 +856,11 @@ function calc(){
   $('calcOut').innerHTML='💸 Risk amount: <strong>$'+riskAmt.toFixed(2)+'</strong> · Quantity: <strong>'+
     qty.toLocaleString('en-US',{maximumFractionDigits:6})+' '+esc(current.symbol)+'</strong> (≈ $'+
     (qty*current.entry).toLocaleString('en-US',{maximumFractionDigits:2})+')<br>'+
-    '<br><span class="muted">Leverage '+(current.leverage||botSettings.leverage)+'x par margin takreeban </span><strong>$'+
-    ((qty*current.entry)/(current.leverage||botSettings.leverage)).toLocaleString('en-US',{maximumFractionDigits:2})+
-    '</strong><span class="muted"> · est. liquidation $'+fmtPrice(current.liquidation)+' (broker app mein confirm karo)</span><br>'+
+    (current.marketType==='spot'
+      ? '<br><span class="muted">Spot hai: poori rakam $'+(qty*current.entry).toLocaleString('en-US',{maximumFractionDigits:2})+' lagegi, leverage/liquidation nahi.</span><br>'
+      : '<br><span class="muted">Leverage '+(current.leverage||botSettings.leverage)+'x par margin takreeban </span><strong>$'+
+        ((qty*current.entry)/(current.leverage||botSettings.leverage)).toLocaleString('en-US',{maximumFractionDigits:2})+
+        '</strong><span class="muted"> · est. liquidation $'+fmtPrice(current.liquidation)+' (broker app mein confirm karo)</span><br>')+
     '<span class="muted">Agar TP1 hit ho to takreeban </span><strong class="pos">+$'+tp1Gain.toFixed(2)+
     '</strong><span class="muted"> · SL hit ho to </span><strong class="neg">−$'+riskAmt.toFixed(2)+'</strong>';
 }

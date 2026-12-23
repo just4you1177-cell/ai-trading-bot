@@ -41,7 +41,7 @@ without it)
 
 Optional env vars: `TELEGRAM_ALLOWED_CHAT_IDS` (private mode, comma
 separated), `ALERT_INTERVAL_MINUTES` (default 60), `ALERT_MIN_STRENGTH` (default 80), `EXCHANGE`
-(`binance`|`mexc`), `LEVERAGE`, `MARGIN_MODE`, `SETUP_TF`, `MIN_STRENGTH`.
+(`binance`|`mexc`), `MARKET_TYPE` (`futures`|`spot`, default `futures`), `LEVERAGE`, `MARGIN_MODE`, `SETUP_TF`, `MIN_STRENGTH`.
 
 ## Telegram commands
 
@@ -114,3 +114,32 @@ tiny SL), BTC momentum/breadth gate, no chasing exhausted moves,
 cooldown after 2 SL hits in a day, stale-entry protection, and outcome
 tracking by candle high/low in chronological order (same-candle TP+SL is
 recorded conservatively as SL, marked ambiguous).
+
+## v1.6.0 — Spot/Futures selection + REAL Futures data
+
+After broker selection there is now a **Market: Futures / Spot** toggle
+(default **Futures**, saved in browser; server/Telegram default via
+`MARKET_TYPE=futures|spot`). Changing broker or market reruns the scan on
+that exact market's data. There is **no silent Spot<->Futures fallback**:
+if the selected market's data is unavailable the bot returns an honest
+error/WAIT instead of quietly using the other market.
+
+Futures uses real perpetual-futures data: Binance
+`www.binance.com/fapi/v1` + `/futures/data/openInterestHist`
+(`fapi.binance.com` is geo-blocked with 451 and is never used) and MEXC
+`contract.mexc.co/api/v1/contract` (`contract.mexc.com` returns 403).
+MEXC Futures has no Min3 interval, so 3m is aggregated from real 1m
+futures candles. Ticket/Telegram show funding rate + next funding time,
+mark/index price, open interest, max leverage where publicly obtainable
+(MEXC contract detail; Binance public API does not expose it — confirm in
+app), estimated liquidation and the hard SL-before-liquidation gate.
+Funding heavily against the signal direction (>= 0.05%) blocks the
+signal (WAIT); >= 0.03% against shows a warning. Leverage above the
+coin's public max leverage also blocks.
+
+Spot hides leverage/margin/liquidation. A SELL setup on Spot is labelled
+"Spot par SELL/short nahi hota" and cannot become a signal.
+
+Extras: Roman Urdu order checklist on ticket + Telegram, TP1 partial
+(50%) + breakeven plan, risk $/quantity calculator (Spot-aware), and
+history performance split by broker/market. Signals only.
